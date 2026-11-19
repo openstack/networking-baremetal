@@ -103,37 +103,49 @@ class HashRingMemberManagerNotificationEndpoint(object):
 
     members = []
     hashring = hashring.HashRing([])
+    # The agent's pool listener gets every heartbeat, and its listener on
+    # the shared queue can get the same one. Each dispatches notifications
+    # on several threads.
+    lock = threading.Lock()
 
     def info(self, ctxt, publisher_id, event_type, payload, metadata):
 
         timestamp = timeutils.utcnow_ts()
-        # Add members or update timestamp for existing members
-        if payload['id'] not in [x['id'] for x in self.members]:
-            try:
-                LOG.info('Adding member id %s on host %s to hashring.',
-                         payload['id'], payload['host'])
-                self.hashring.add_node(payload['id'])
-                self.members.append(payload)
-            except Exception:
-                LOG.exception('Failed to add member %s to hash ring!',
-                              payload['id'])
-        else:
-            for member in self.members:
-                if payload['id'] == member['id']:
-                    member['timestamp'] = payload['timestamp']
-
-        # Remove members that have not checked in for a while
-        for member in self.members:
-            if (timestamp - member['timestamp']) > (
-                    CONF.AGENT.report_interval * 3):
+        oldest = timestamp - CONF.AGENT.report_interval * 3
+        with self.lock:
+            # Add members or update timestamp for existing members. A
+            # heartbeat can arrive late, for example from a backlog, so it
+            # never moves a timestamp back, and one already expired adds no
+            # member.
+            member = None
+            for existing in self.members:
+                if existing['id'] == payload['id']:
+                    member = existing
+                    break
+            if member is not None:
+                member['timestamp'] = max(member['timestamp'],
+                                          payload['timestamp'])
+            elif payload['timestamp'] >= oldest:
                 try:
+                    LOG.info('Adding member id %s on host %s to hashring.',
+                             payload['id'], payload['host'])
+                    self.hashring.add_node(payload['id'])
+                    self.members.append(payload)
+                except Exception:
+                    LOG.exception('Failed to add member %s to hash ring!',
+                                  payload['id'])
+
+            # Remove members that have not checked in for a while
+            for member in list(self.members):
+                if member['timestamp'] < oldest:
                     LOG.info('Removing member %s on host %s from hashring.',
                              member['id'], member['host'])
-                    self.hashring.remove_node(member['id'])
                     self.members.remove(member)
-                except Exception:
-                    LOG.exception('Failed to remove member %s from hash ring!',
-                                  member['id'])
+                    try:
+                        self.hashring.remove_node(member['id'])
+                    except Exception:
+                        LOG.exception('Failed to remove member %s from hash '
+                                      'ring!', member['id'])
 
         return oslo_messaging.NotificationResult.HANDLED
 
