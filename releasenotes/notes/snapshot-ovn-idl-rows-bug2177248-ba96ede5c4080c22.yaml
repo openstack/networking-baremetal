@@ -1,0 +1,10 @@
+---
+fixes:
+  - |
+    Fixed intermittent ``RuntimeError: dictionary changed size during
+    iteration`` during L2VNI trunk reconciliation and router HA
+    binding. The OVSDB IDL monitor thread updates the in-memory OVN
+    tables whenever the databases change, and code iterating the
+    live table views could abort with this error. A retrying
+    snapshot of the table rows is now used instead. See `bug 2177248
+    <https://bugs.launchpad.net/networking-baremetal/+bug/2177248>`_.

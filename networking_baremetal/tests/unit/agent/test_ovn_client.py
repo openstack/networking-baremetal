@@ -392,3 +392,57 @@ class TestOVNClient(tests_base.BaseTestCase):
 
         # Should not call SSL functions for empty paths
         mock_set_ca.assert_not_called()
+
+
+class TestSnapshotTableRows(tests_base.BaseTestCase):
+    """Test cases for ovn_client.snapshot_table_rows."""
+
+    def _make_idl(self, side_effect=None, return_value=None):
+        """Create a mock IDL with a single table."""
+        table = mock.Mock()
+        if side_effect is not None:
+            table.rows.values.side_effect = side_effect
+        else:
+            table.rows.values.return_value = return_value
+        idl = mock.Mock()
+        idl.tables = {'Chassis': table}
+        return idl, table
+
+    def test_returns_list_snapshot(self):
+        """A successful copy returns the table rows as a list."""
+        rows = [mock.Mock(), mock.Mock()]
+        idl, table = self._make_idl(return_value=rows)
+
+        result = ovn_client.snapshot_table_rows(idl, 'Chassis')
+
+        self.assertEqual(rows, result)
+        table.rows.values.assert_called_once_with()
+
+    def test_retries_after_dict_changed(self):
+        """A table change during the copy is retried."""
+        rows = [mock.Mock()]
+        idl, table = self._make_idl(
+            side_effect=[RuntimeError('dictionary changed size'), rows])
+
+        result = ovn_client.snapshot_table_rows(idl, 'Chassis')
+
+        self.assertEqual(rows, result)
+        self.assertEqual(2, table.rows.values.call_count)
+
+    def test_raises_after_final_attempt(self):
+        """Persistent table changes propagate to the caller."""
+        error = RuntimeError('dictionary changed size')
+        idl, table = self._make_idl(side_effect=[error, error, error])
+
+        self.assertRaises(
+            RuntimeError, ovn_client.snapshot_table_rows, idl, 'Chassis')
+        self.assertEqual(3, table.rows.values.call_count)
+
+    def test_attempts_parameter(self):
+        """The number of attempts can be tuned."""
+        error = RuntimeError('dictionary changed size')
+        idl, table = self._make_idl(side_effect=[error, error, error])
+
+        self.assertRaises(RuntimeError, ovn_client.snapshot_table_rows,
+                          idl, 'Chassis', attempts=2)
+        self.assertEqual(2, table.rows.values.call_count)

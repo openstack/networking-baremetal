@@ -71,6 +71,36 @@ class AgentOvnSbIdl(connection.OvsdbIdl):
         self.notify_handler.notify(event, row, updates)
 
 
+def snapshot_table_rows(idl, table_name, attempts=3):
+    """Return a stable list of the rows in an IDL table.
+
+    The IDL monitor thread updates the rows mapping whenever OVSDB
+    changes arrive, so iterating the live view from another thread
+    can raise RuntimeError (dictionary changed size during iteration).
+    Copy the rows into a list, retrying a few times if the table
+    changes mid-copy. If it keeps changing, let the error propagate
+    so callers abort and retry on the next cycle rather than act on
+    an incomplete view of the table.
+
+    :param idl: OVSDB IDL connection (OVN NB or SB API)
+    :param table_name: Name of the table to snapshot
+    :param attempts: Number of copy attempts before the error is
+                     raised to the caller
+    :returns: list of the rows in the table
+    :raises RuntimeError: if the table keeps changing between copy
+                          attempts
+    """
+    table = idl.tables[table_name]
+    for attempt in range(1, attempts):
+        try:
+            return list(table.rows.values())
+        except RuntimeError:
+            LOG.debug("Table %s changed during snapshot (attempt %d "
+                      "of %d)", table_name, attempt, attempts)
+    # Final attempt, let RuntimeError propagate to the caller.
+    return list(table.rows.values())
+
+
 def _configure_ovn_ssl():
     """Configure SSL settings for OVN connections.
 
