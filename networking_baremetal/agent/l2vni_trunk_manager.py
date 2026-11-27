@@ -40,6 +40,8 @@ from oslo_config import cfg
 from oslo_log import log as logging
 from ovsdbapp import exceptions as ovs_exc
 
+from networking_baremetal.agent import ovn_client
+
 CONF = cfg.CONF
 LOG = logging.getLogger(__name__)
 
@@ -153,9 +155,11 @@ class L2VNITrunkManager:
 
         :returns: dict {chassis_name: chassis_object}
         """
+        chassis_rows = ovn_client.snapshot_table_rows(
+            self.ovn_sb_idl, 'Chassis')
         cache = {
             chassis.name: chassis
-            for chassis in self.ovn_sb_idl.tables['Chassis'].rows.values()
+            for chassis in chassis_rows
             if self._should_manage_chassis(chassis.name)
         }
 
@@ -431,10 +435,10 @@ class L2VNITrunkManager:
     def _get_ha_chassis_groups(self):
         """Get all ha_chassis_groups from OVN.
 
-        :returns: Iterator of OVN HA_Chassis_Group rows
+        :returns: list of OVN HA_Chassis_Group rows
         """
-        # Access IDL tables: tables['TableName'].rows.values()
-        return self.ovn_nb_idl.tables['HA_Chassis_Group'].rows.values()
+        return ovn_client.snapshot_table_rows(
+            self.ovn_nb_idl, 'HA_Chassis_Group')
 
     def _discover_trunks(self):
         """Discover existing trunk ports for network nodes.
@@ -479,7 +483,8 @@ class L2VNITrunkManager:
                 chassis_names.add(ha_chassis.chassis_name)
 
         # Get physnets for each chassis
-        for chassis in self.ovn_sb_idl.tables['Chassis'].rows.values():
+        for chassis in ovn_client.snapshot_table_rows(
+                self.ovn_sb_idl, 'Chassis'):
             if chassis.name not in chassis_names:
                 continue
 
@@ -683,7 +688,8 @@ class L2VNITrunkManager:
             return self._chassis_cache.get(chassis_name)
 
         # Fallback to direct lookup (outside reconciliation)
-        for chassis in self.ovn_sb_idl.tables['Chassis'].rows.values():
+        for chassis in ovn_client.snapshot_table_rows(
+                self.ovn_sb_idl, 'Chassis'):
             if chassis.name == chassis_name:
                 return chassis
 
@@ -695,8 +701,8 @@ class L2VNITrunkManager:
         :param ls_name: Logical switch name
         :returns: Logical_Switch row or None
         """
-        ls_table = self.ovn_nb_idl.tables['Logical_Switch']
-        for ls in ls_table.rows.values():
+        for ls in ovn_client.snapshot_table_rows(
+                self.ovn_nb_idl, 'Logical_Switch'):
             if ls.name == ls_name:
                 return ls
 
@@ -881,7 +887,8 @@ class L2VNITrunkManager:
         """
         chassis_set = set()
 
-        for chassis in self.ovn_sb_idl.tables['Chassis'].rows.values():
+        for chassis in ovn_client.snapshot_table_rows(
+                self.ovn_sb_idl, 'Chassis'):
             bridge_mappings = chassis.other_config.get(
                 'ovn-bridge-mappings', '')
             physnets = self._parse_bridge_mappings(bridge_mappings)
@@ -1539,7 +1546,8 @@ class L2VNITrunkManager:
         :param system_id: Chassis system-id (UUID)
         :returns: Hostname string or None
         """
-        for chassis in self.ovn_sb_idl.tables['Chassis'].rows.values():
+        for chassis in ovn_client.snapshot_table_rows(
+                self.ovn_sb_idl, 'Chassis'):
             if chassis.name == system_id and hasattr(chassis, 'hostname'):
                 return chassis.hostname
 

@@ -37,6 +37,8 @@ from oslo_log import log as logging
 from ovsdbapp.backend.ovs_idl import idlutils
 from ovsdbapp import exceptions as ovs_exc
 
+from networking_baremetal.agent import ovn_client
+
 LOG = logging.getLogger(__name__)
 
 
@@ -302,9 +304,8 @@ class RouterHABindingManager:
                 LOG.debug("HA_Chassis_Group table not found in OVN")
                 return network_ha_groups
 
-            table = self.ovn_nb_idl.tables['HA_Chassis_Group']
-
-            for row in table.rows.values():
+            for row in ovn_client.snapshot_table_rows(
+                    self.ovn_nb_idl, 'HA_Chassis_Group'):
                 if not hasattr(row, 'external_ids'):
                     continue
 
