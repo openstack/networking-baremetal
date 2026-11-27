@@ -234,7 +234,7 @@ one or more link connection dictionaries:
 - **Single link**: ``[{switch_id: ..., port_id: ..., switch_info: ...}]``
 - **Multiple links (LAG/bonding)**: ``[{...}, {...}, ...]``
 
-When multiple links are configured (from OVN LLDP, Ironic, or YAML config),
+When multiple links are configured (from Ironic or YAML config),
 they are all aggregated into this list, enabling ML2 mechanism drivers to
 configure link aggregation groups on the physical switch.
 
@@ -287,12 +287,7 @@ Switch Connection Information
 The reconciliation process attempts to discover switch connection information
 for each trunk from multiple sources, in priority order:
 
-1. **OVN LLDP Data**: Extracted from OVN Southbound Port table external_ids
-   (``lldp_chassis_id``, ``lldp_port_id``, ``lldp_system_name``). If multiple
-   ports on the chassis have LLDP data for the same bridge, all links are
-   aggregated for LAG/bonding support.
-
-2. **Ironic Node Data**: Retrieved from Ironic port local_link_information for
+1. **Ironic Node Data**: Retrieved from Ironic port local_link_information for
    nodes matching the chassis system-id. **Cached per system_id** with
    configurable TTL to reduce API load. If multiple Ironic ports have the
    same physical_network, all links are aggregated for LAG/bonding support.
@@ -303,7 +298,7 @@ for each trunk from multiple sources, in priority order:
    Optional filtering by conductor_group and shard reduces query scope in
    large deployments.
 
-3. **YAML Configuration File**: Fallback configuration from
+2. **YAML Configuration File**: Fallback configuration from
    ``l2vni_network_nodes_config`` file. Supports both single-link and
    multi-link (LAG/bonding) configurations.
 
@@ -466,8 +461,7 @@ Configuration Options Reference
 
     **Description**: Path to YAML configuration file containing network node
     trunk port configuration. This file serves as a fallback source for
-    local_link_information when LLDP data is not available from OVN
-    and Ironic.
+    local_link_information when it is not available from Ironic.
 
     See `Network Node Configuration File`_ for file format details.
 
@@ -616,7 +610,7 @@ Network Node Configuration File
 ================================
 
 The network node configuration file provides fallback local_link_information
-when LLDP and Ironic data are not available.
+when Ironic data is not available.
 
 File Format
 -----------
@@ -797,7 +791,7 @@ Edit ``/etc/neutron/neutron.conf``:
 Step 3: (Optional) Create Network Node Config
 ----------------------------------------------
 
-If LLDP data is not available in OVN, create
+If switch information is not available from Ironic, create
 ``/etc/neutron/l2vni_network_nodes.yaml``:
 
 .. code-block:: yaml
@@ -1049,16 +1043,11 @@ Missing Switch Information
 
 **Possible Causes:**
 
-1. **No LLDP data in OVN**: OVN doesn't have LLDP information for the chassis.
-
-   **Solution**: Ensure switches are sending LLDP and OVN is configured to
-   collect it, or provide fallback config file.
-
-2. **Ironic not available**: Agent cannot query Ironic API.
+1. **Ironic not available**: Agent cannot query Ironic API.
 
    **Solution**: Check Ironic connectivity or provide fallback config file.
 
-3. **Config file missing/incorrect**: Fallback config file doesn't exist or
+2. **Config file missing/incorrect**: Fallback config file doesn't exist or
    has wrong format.
 
    **Solution**: Create config file following the format in
@@ -1274,7 +1263,7 @@ Compatibility
 **Ironic Integration:**
 
 - Optional: Ironic API is used for enhanced switch information if available
-- Works without Ironic using LLDP or config file fallback
+- Works without Ironic using config file fallback
 
 Disabling the Feature
 ---------------------

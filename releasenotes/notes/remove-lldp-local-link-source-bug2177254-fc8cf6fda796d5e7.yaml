@@ -1,0 +1,9 @@
+---
+fixes:
+  - |
+    Removed the non-functional OVN LLDP source for L2VNI
+    local_link_information discovery. It queried a ``Port`` table that
+    does not exist in the OVN Southbound database, logging an ERROR
+    with a traceback on every lookup. Discovery now uses Ironic port
+    data with YAML configuration fallback only. See `bug 2177254
+    <https://bugs.launchpad.net/networking-baremetal/+bug/2177254>`_.
