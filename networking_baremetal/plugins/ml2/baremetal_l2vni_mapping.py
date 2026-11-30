@@ -178,7 +178,9 @@ class L2vniMechanismDriver(api.MechanismDriver):
         Creates a localnet port in OVN's logical switch that bridges the
         VXLAN overlay network to the physical network via the dynamic VLAN
         segment. This is idempotent - if the port already exists, it will
-        not be recreated.
+        not be recreated. A VLAN tag mismatch on an existing port is
+        corrected by updating the tag in place rather than recreating
+        the port.
 
         :param context: PortContext instance
         :param network_id: Neutron network UUID
@@ -229,12 +231,19 @@ class L2vniMechanismDriver(api.MechanismDriver):
                               port_name, network_id, physnet, vlan_id)
                     return
 
-                # VLAN tag mismatch - delete and recreate
-                LOG.warning("Localnet port %s exists with stale "
-                            "VLAN tag %s (expected %s), recreating",
-                            port_name, existing_tag, vlan_id)
-                ovn_client._nb_idl.lsp_del(port_name).execute(
-                    check_error=True)
+                # VLAN tag mismatch - either the segment was released and
+                # reallocated with a different VLAN, or this port was just
+                # created and the IDL cache has not yet processed the
+                # ovsdb monitor update (in which case the tag reads as
+                # None). Writing the tag is idempotent in both cases and
+                # avoids delete/create churn for ovn-northd.
+                LOG.info("Updating localnet port %s VLAN tag from %s to %s",
+                         port_name, existing_tag, vlan_id)
+                cmd = ovn_client._nb_idl.db_set(
+                    'Logical_Switch_Port', port_name,
+                    ('tag', vlan_id if vlan_id else []))
+                ovn_client._transaction([cmd])
+                return
 
             # Create the localnet port using atomic create_lswitch_port
             LOG.info("Creating localnet port %s for network %s to bridge "

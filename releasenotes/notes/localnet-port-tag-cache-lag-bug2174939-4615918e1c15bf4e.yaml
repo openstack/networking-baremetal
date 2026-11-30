@@ -1,0 +1,11 @@
+---
+fixes:
+  - |
+    Fixed an issue where the baremetal-l2vni mechanism driver deleted and
+    recreated the OVN localnet Logical_Switch_Port when ML2 port binding
+    failed and was retried. When a bind is retried shortly after the
+    localnet port is created, the IDL cache has not yet processed the
+    ovsdb monitor update, so the VLAN tag reads as None and the port was
+    wrongly treated as stale. The driver now re-sets the VLAN tag
+    idempotently instead of recreating the port. See `bug 2174939
+    <https://bugs.launchpad.net/networking-baremetal/+bug/2174939>`_.
