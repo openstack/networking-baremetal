@@ -511,7 +511,7 @@ class TestL2vniLocalnetPort(tests_base.BaseTestCase):
                        '_chassis_can_forward_physnet', autospec=True)
     def test_ensure_localnet_port_vlan_tag_mismatch(
             self, mock_can_forward, mock_get_client):
-        """Test localnet port recreation when VLAN tag changes"""
+        """Test VLAN tag is updated in place when it changes"""
         mock_ovn_client = mock.Mock()
         mock_get_client.return_value = mock_ovn_client
         mock_can_forward.return_value = True
@@ -527,13 +527,81 @@ class TestL2vniLocalnetPort(tests_base.BaseTestCase):
         self.driver._ensure_localnet_port(
             mock_context, 'network-id', 'physnet1', 135)
 
-        # Should delete old port
-        mock_ovn_client._nb_idl.lsp_del.assert_called_once()
-        # Should create new port with correct VLAN tag
-        mock_ovn_client._nb_idl.create_lswitch_port.assert_called_once()
-        call_args = (
-            mock_ovn_client._nb_idl.create_lswitch_port.call_args)
-        self.assertEqual(call_args.kwargs['tag'], 135)
+        # Should update the tag in place, not delete and recreate
+        mock_ovn_client._nb_idl.lsp_del.assert_not_called()
+        mock_ovn_client._nb_idl.create_lswitch_port.assert_not_called()
+        mock_ovn_client._nb_idl.db_set.assert_called_once_with(
+            'Logical_Switch_Port', 'neutron-network-id-localnet-physnet1',
+            ('tag', 135))
+        mock_ovn_client._transaction.assert_called_once_with(
+            [mock_ovn_client._nb_idl.db_set.return_value])
+
+    @mock.patch.object(baremetal_l2vni_mapping.L2vniMechanismDriver,
+                       '_get_ovn_client', new_callable=mock.PropertyMock)
+    @mock.patch.object(baremetal_l2vni_mapping.L2vniMechanismDriver,
+                       '_chassis_can_forward_physnet', autospec=True)
+    def test_ensure_localnet_port_tag_not_yet_visible(
+            self, mock_can_forward, mock_get_client):
+        """Test tag update when the IDL cache lags behind a recent create.
+
+        The IDL inserts the row as soon as the transaction reply arrives,
+        but column values only appear once the ovsdb monitor update has
+        been processed, so a re-entry right after the create reads the
+        tag as None. The tag must be re-asserted idempotently instead of
+        triggering a delete/create flap.
+        """
+        mock_ovn_client = mock.Mock()
+        mock_get_client.return_value = mock_ovn_client
+        mock_can_forward.return_value = True
+
+        # Mock that port exists but its tag is not yet visible in the
+        # IDL cache (unset column reads back as an empty list)
+        existing_port = mock.Mock()
+        existing_port.tag = []
+        mock_ovn_client._nb_idl.lookup.return_value = existing_port
+
+        mock_context = mock.Mock()
+
+        self.driver._ensure_localnet_port(
+            mock_context, 'network-id', 'physnet1', 100)
+
+        # Should re-assert the tag, not delete and recreate the port
+        mock_ovn_client._nb_idl.lsp_del.assert_not_called()
+        mock_ovn_client._nb_idl.create_lswitch_port.assert_not_called()
+        mock_ovn_client._nb_idl.db_set.assert_called_once_with(
+            'Logical_Switch_Port', 'neutron-network-id-localnet-physnet1',
+            ('tag', 100))
+        mock_ovn_client._transaction.assert_called_once_with(
+            [mock_ovn_client._nb_idl.db_set.return_value])
+
+    @mock.patch.object(baremetal_l2vni_mapping.L2vniMechanismDriver,
+                       '_get_ovn_client', new_callable=mock.PropertyMock)
+    @mock.patch.object(baremetal_l2vni_mapping.L2vniMechanismDriver,
+                       '_chassis_can_forward_physnet', autospec=True)
+    def test_ensure_localnet_port_clear_vlan_tag(
+            self, mock_can_forward, mock_get_client):
+        """Test clearing the VLAN tag when ensuring an untagged port"""
+        mock_ovn_client = mock.Mock()
+        mock_get_client.return_value = mock_ovn_client
+        mock_can_forward.return_value = True
+
+        # Mock that port exists with VLAN tag 100
+        existing_port = mock.Mock()
+        existing_port.tag = [100]
+        mock_ovn_client._nb_idl.lookup.return_value = existing_port
+
+        mock_context = mock.Mock()
+
+        # Ensure the port is untagged
+        self.driver._ensure_localnet_port(
+            mock_context, 'network-id', 'physnet1', None)
+
+        # Should clear the tag, not delete and recreate the port
+        mock_ovn_client._nb_idl.lsp_del.assert_not_called()
+        mock_ovn_client._nb_idl.create_lswitch_port.assert_not_called()
+        mock_ovn_client._nb_idl.db_set.assert_called_once_with(
+            'Logical_Switch_Port', 'neutron-network-id-localnet-physnet1',
+            ('tag', []))
 
     @mock.patch.object(baremetal_l2vni_mapping.L2vniMechanismDriver,
                        '_get_ovn_client', new_callable=mock.PropertyMock)
