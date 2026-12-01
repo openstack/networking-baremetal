@@ -1186,9 +1186,8 @@ class L2VNITrunkManager:
         """Get local_link_information data using tiered approach.
 
         Tries in order:
-        1. OVN LLDP data
-        2. Ironic port data
-        3. YAML configuration file
+        1. Ironic port data
+        2. YAML configuration file
 
         Aggregates multiple links for LAG/bonding configurations where
         multiple physical ports connect to the same physical network.
@@ -1199,11 +1198,6 @@ class L2VNITrunkManager:
                   connection data found. List may contain multiple entries
                   for LAG/bonding scenarios.
         """
-        # Try OVN LLDP data first
-        lldp_data = self._get_lldp_from_ovn(system_id, physnet)
-        if lldp_data:
-            return lldp_data
-
         # Try Ironic discovery
         ironic_data = self._get_local_link_from_ironic(system_id, physnet)
         if ironic_data:
@@ -1211,103 +1205,6 @@ class L2VNITrunkManager:
 
         # Fall back to YAML config
         return self._get_local_link_from_config(system_id, physnet)
-
-    def _get_lldp_from_ovn(self, system_id, physnet):
-        """Get local_link_information from OVN LLDP data.
-
-        Extracts LLDP information from OVN Southbound Port table for the
-        chassis and physical network. Aggregates all ports on the bridge
-        to support LAG/bonding configurations.
-
-        :param system_id: Chassis system-id (same as chassis name)
-        :param physnet: Physical network name
-        :returns: list of dicts with local_link_information, or None if no
-                  LLDP data found
-        """
-        try:
-            # Find the chassis - chassis name IS the system-id
-            chassis = None
-            for c in self.ovn_sb_idl.tables['Chassis'].rows.values():
-                if c.name == system_id:
-                    chassis = c
-                    break
-
-            if not chassis:
-                return None
-
-            # Find port on this chassis that maps to the physnet
-            bridge_mappings = chassis.other_config.get(
-                'ovn-bridge-mappings', '')
-            physnet_to_bridge = {}
-            for mapping in bridge_mappings.split(','):
-                if ':' not in mapping:
-                    continue
-                pnet, bridge = mapping.split(':', 1)
-                physnet_to_bridge[pnet.strip()] = bridge.strip()
-
-            bridge_name = physnet_to_bridge.get(physnet)
-            if not bridge_name:
-                return None
-
-            # Aggregate all ports on this chassis with LLDP for this bridge
-            # Supports LAG/bonding with multiple ports to same bridge
-            local_links = []
-            for port in self.ovn_sb_idl.tables['Port'].rows.values():
-                # Check if port belongs to this chassis
-                if port.chassis != chassis:
-                    continue
-
-                # Check if this port is on the correct bridge
-                # Port.interfaces is a list of Interface objects
-                if not hasattr(port, 'interfaces') or not port.interfaces:
-                    continue
-
-                port_on_bridge = False
-                for iface in port.interfaces:
-                    # Interface.name typically matches the OVS interface
-                    # which should contain the bridge name for physical
-                    # interfaces (e.g., "br-physnet1", "eth0", etc.)
-                    if not hasattr(iface, 'name'):
-                        continue
-                    iface_name = iface.name
-                    # Check if interface name matches or is on bridge
-                    if (iface_name == bridge_name
-                            or iface_name.startswith(bridge_name)):
-                        port_on_bridge = True
-                        break
-
-                if not port_on_bridge:
-                    continue
-
-                # Get LLDP data from external_ids
-                lldp = port.external_ids
-                chassis_id = lldp.get('lldp_chassis_id')
-                port_id = lldp.get('lldp_port_id')
-                system_name = lldp.get('lldp_system_name')
-
-                if chassis_id and port_id:
-                    LOG.debug("Found LLDP data for chassis %s physnet %s "
-                              "bridge %s: switch_id=%s, port_id=%s, "
-                              "switch_info=%s",
-                              system_id, physnet, bridge_name, chassis_id,
-                              port_id, system_name)
-                    local_links.append({
-                        'switch_id': chassis_id,
-                        'port_id': port_id,
-                        'switch_info': system_name or ''
-                    })
-
-            if local_links:
-                LOG.info("Found %d link(s) from LLDP for chassis %s "
-                         "physnet %s", len(local_links), system_id, physnet)
-                return local_links
-
-            return None
-
-        except (AttributeError, KeyError):
-            LOG.exception("Failed to get LLDP data from OVN for chassis %s "
-                          "physnet %s.", system_id, physnet)
-            return None
 
     def _fetch_ironic_data_for_system_id(self, system_id):
         """Fetch node and ports for a specific system_id from Ironic.

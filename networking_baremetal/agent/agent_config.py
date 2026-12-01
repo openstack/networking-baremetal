@@ -40,7 +40,7 @@ L2VNI_OPTS = [
         default='/etc/neutron/l2vni_network_nodes.yaml',
         help='Path to YAML file containing network node trunk port '
              'configuration. Used as fallback when trunk configuration is '
-             'not available from OVN LLDP data or Ironic. The file should '
+             'not available from Ironic. The file should '
              'define system_id or hostname, physical_network, and '
              'local_link_information for each network node. '
              'Network nodes can be identified by either system_id (OVN '
@@ -107,7 +107,7 @@ L2VNI_OPTS = [
         default=None,
         help='OVN Southbound database connection string(s). For HA '
              'deployments, specify multiple comma-separated connection '
-             'strings. Used to query chassis information and LLDP data for '
+             'strings. Used to query chassis information for '
              'L2VNI trunk reconciliation. If not specified, reads from '
              '[ovn] ovn_sb_connection (shared with Neutron ML2). '
              'Defaults to tcp:127.0.0.1:6642 if neither is configured.'),

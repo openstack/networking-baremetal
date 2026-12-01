@@ -185,8 +185,6 @@ class TestL2VNITrunkManager(tests_base.BaseTestCase):
         self.mock_ovn_sb.tables = {
             'Chassis': mock.Mock(
                 rows=mock.Mock(values=mock.Mock(return_value=[]))),
-            'Port': mock.Mock(
-                rows=mock.Mock(values=mock.Mock(return_value=[]))),
         }
 
         # Note: member_manager is None, so _should_manage_chassis returns True
@@ -742,141 +740,6 @@ class TestL2VNITrunkManager(tests_base.BaseTestCase):
             # VNI should NOT be in binding_profile when it's None
             self.assertNotIn('vni', binding_profile)
 
-    def test_get_local_link_from_ovn_lldp_success(self):
-        """Test local_link_information retrieval from OVN LLDP data."""
-        # Mock chassis with bridge mappings
-        chassis = FakeChassis('chassis-1', 'system-id-1')
-        chassis.other_config['ovn-bridge-mappings'] = 'physnet1:br-physnet1'
-        self.mock_ovn_sb.tables['Chassis'].rows.values\
-            .return_value = [chassis]
-
-        # Mock port with LLDP data on the correct bridge
-        port = mock.Mock()
-        port.chassis = chassis
-        port.external_ids = {
-            'lldp_chassis_id': '00:11:22:33:44:55',
-            'lldp_port_id': 'Ethernet1/1',
-            'lldp_system_name': 'switch.example.com'
-        }
-        # Mock interface on the bridge
-        iface = mock.Mock()
-        iface.name = 'br-physnet1'
-        port.interfaces = [iface]
-        self.mock_ovn_sb.tables['Port'].rows.values\
-            .return_value = [port]
-
-        result = self.manager._get_lldp_from_ovn(
-            'system-id-1', 'physnet1')
-
-        self.assertIsNotNone(result)
-        self.assertIsInstance(result, list)
-        self.assertEqual(1, len(result))
-        self.assertEqual('00:11:22:33:44:55', result[0]['switch_id'])
-        self.assertEqual('Ethernet1/1', result[0]['port_id'])
-        self.assertEqual('switch.example.com', result[0]['switch_info'])
-
-    def test_get_local_link_from_ovn_lldp_multiple_ports_lag(self):
-        """Test OVN LLDP aggregates multiple ports for LAG/bonding."""
-        # Mock chassis with bridge mappings
-        chassis = FakeChassis('chassis-1', 'system-id-1')
-        chassis.other_config['ovn-bridge-mappings'] = 'physnet1:br-physnet1'
-        self.mock_ovn_sb.tables['Chassis'].rows.values\
-            .return_value = [chassis]
-
-        # Mock two ports with LLDP data on the same bridge (LAG scenario)
-        port1 = mock.Mock()
-        port1.chassis = chassis
-        port1.external_ids = {
-            'lldp_chassis_id': '00:11:22:33:44:55',
-            'lldp_port_id': 'Ethernet1/3',
-            'lldp_system_name': 'switch.example.com'
-        }
-        iface1 = mock.Mock()
-        iface1.name = 'br-physnet1'
-        port1.interfaces = [iface1]
-
-        port2 = mock.Mock()
-        port2.chassis = chassis
-        port2.external_ids = {
-            'lldp_chassis_id': '00:11:22:33:44:55',
-            'lldp_port_id': 'Ethernet1/5',
-            'lldp_system_name': 'switch.example.com'
-        }
-        iface2 = mock.Mock()
-        iface2.name = 'br-physnet1'
-        port2.interfaces = [iface2]
-
-        self.mock_ovn_sb.tables['Port'].rows.values\
-            .return_value = [port1, port2]
-
-        result = self.manager._get_lldp_from_ovn(
-            'system-id-1', 'physnet1')
-
-        self.assertIsNotNone(result)
-        self.assertIsInstance(result, list)
-        self.assertEqual(2, len(result))
-        self.assertEqual('00:11:22:33:44:55', result[0]['switch_id'])
-        self.assertEqual('Ethernet1/3', result[0]['port_id'])
-        self.assertEqual('00:11:22:33:44:55', result[1]['switch_id'])
-        self.assertEqual('Ethernet1/5', result[1]['port_id'])
-
-    def test_get_local_link_from_ovn_lldp_chassis_not_found(self):
-        """Test OVN LLDP when chassis not found."""
-        # Mock empty chassis list
-        self.mock_ovn_sb.tables['Chassis'].rows.values\
-            .return_value = []
-
-        result = self.manager._get_lldp_from_ovn(
-            'nonexistent-system-id', 'physnet1')
-
-        self.assertIsNone(result)
-
-    def test_get_local_link_from_ovn_lldp_filters_wrong_bridge(self):
-        """Test OVN LLDP filters out ports on different bridges."""
-        # Mock chassis with multiple bridge mappings
-        chassis = FakeChassis('chassis-1', 'system-id-1')
-        chassis.other_config['ovn-bridge-mappings'] = (
-            'physnet1:br-physnet1,physnet2:br-physnet2')
-        self.mock_ovn_sb.tables['Chassis'].rows.values\
-            .return_value = [chassis]
-
-        # Mock ports on different bridges
-        port1 = mock.Mock()
-        port1.chassis = chassis
-        port1.external_ids = {
-            'lldp_chassis_id': '00:11:22:33:44:55',
-            'lldp_port_id': 'Ethernet1/1',
-            'lldp_system_name': 'switch1.example.com'
-        }
-        iface1 = mock.Mock()
-        iface1.name = 'br-physnet1'
-        port1.interfaces = [iface1]
-
-        port2 = mock.Mock()
-        port2.chassis = chassis
-        port2.external_ids = {
-            'lldp_chassis_id': 'aa:bb:cc:dd:ee:ff',
-            'lldp_port_id': 'Ethernet2/1',
-            'lldp_system_name': 'switch2.example.com'
-        }
-        iface2 = mock.Mock()
-        iface2.name = 'br-physnet2'
-        port2.interfaces = [iface2]
-
-        self.mock_ovn_sb.tables['Port'].rows.values\
-            .return_value = [port1, port2]
-
-        # Query for physnet1 should only return port1
-        result = self.manager._get_lldp_from_ovn(
-            'system-id-1', 'physnet1')
-
-        self.assertIsNotNone(result)
-        self.assertIsInstance(result, list)
-        self.assertEqual(1, len(result))
-        self.assertEqual('00:11:22:33:44:55', result[0]['switch_id'])
-        self.assertEqual('Ethernet1/1', result[0]['port_id'])
-        self.assertEqual('switch1.example.com', result[0]['switch_info'])
-
     def test_get_local_link_from_ironic_multiple_ports_lag(self):
         """Test Ironic aggregates multiple ports for LAG/bonding."""
         # Mock two Ironic ports with same physnet (LAG scenario)
@@ -1141,11 +1004,6 @@ class TestL2VNITrunkManager(tests_base.BaseTestCase):
         # Setup mocks for tiered fallback
         with mock.patch.object(
                 self.manager,
-                '_get_lldp_from_ovn',
-                autospec=True,
-                return_value=None), \
-            mock.patch.object(
-                self.manager,
                 '_get_local_link_from_ironic',
                 autospec=True,
                 return_value=[{'switch_id': 'from-ironic',
@@ -1157,7 +1015,7 @@ class TestL2VNITrunkManager(tests_base.BaseTestCase):
                 return_value=[{'switch_id': 'from-config',
                                'port_id': 'port2'}]):
 
-            # OVN returns None, should fall back to Ironic
+            # Should get data from Ironic
             result = self.manager._get_local_link_information(
                 'system-1', 'physnet1')
 
@@ -1607,8 +1465,6 @@ class TestL2VNITrunkManagerEdgeCases(tests_base.BaseTestCase):
 
         self.mock_ovn_sb.tables = {
             'Chassis': mock.Mock(
-                rows=mock.Mock(values=mock.Mock(return_value=[]))),
-            'Port': mock.Mock(
                 rows=mock.Mock(values=mock.Mock(return_value=[]))),
         }
 
