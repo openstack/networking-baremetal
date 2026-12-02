@@ -13,12 +13,17 @@
 #    under the License.
 
 import copy
+import threading
 from unittest import mock
 
+from oslo_config import cfg
 from oslo_utils import timeutils
 from oslotest import base
+from tooz import hashring
 
 from networking_baremetal.agent import ironic_neutron_agent
+
+CONF = cfg.CONF
 
 
 def fake_notification():
@@ -70,12 +75,106 @@ class TestHashRingMemberManagerNotificationEndpoint(base.BaseTestCase):
     @mock.patch.object(ironic_neutron_agent.LOG, 'info', autospec=True)
     def test_remove_old_members(self, mock_log):
         self.member_manager.hashring = mock.Mock()
-        # Add a member with an old timestamp, it is removed.
+        # A member that has not checked in for a while is removed.
+        self.member_manager.members.append(
+            {'id': 'old_id', 'host': 'old_host',
+             'timestamp': self.old_timestamp})
+        ctxt, publisher_id, event_type, payload, metadata = fake_notification()
+        self.member_manager.info(ctxt, publisher_id, event_type, payload,
+                                 metadata)
+        self.member_manager.hashring.remove_node.assert_called_with('old_id')
+        self.assertEqual([payload], self.member_manager.members)
+        self.assertEqual(2, mock_log.call_count)
+
+    def test_old_heartbeat_adds_no_member(self):
+        # For example an old agent's heartbeat replayed from a backlog.
+        self.member_manager.hashring = mock.Mock()
         ctxt, publisher_id, event_type, payload, metadata = fake_notification()
         payload['timestamp'] = self.old_timestamp
         self.member_manager.info(ctxt, publisher_id, event_type, payload,
                                  metadata)
-        self.member_manager.hashring.remove_node.assert_called_with(
-            payload['id'])
-        self.assertEqual(0, len(self.member_manager.members))
-        self.assertEqual(2, mock_log.call_count)
+        self.member_manager.hashring.add_node.assert_not_called()
+        self.assertEqual([], self.member_manager.members)
+
+
+class TestHashRingMemberManagerHeartbeats(base.BaseTestCase):
+    def setUp(self):
+        super().setUp()
+        self.member_manager = (
+            ironic_neutron_agent.HashRingMemberManagerNotificationEndpoint())
+        self.member_manager.members = []
+        self.ring = hashring.HashRing([])
+        self.member_manager.hashring = self.ring
+        self.now = timeutils.utcnow_ts()
+        patcher = mock.patch.object(timeutils, 'utcnow_ts', autospec=True,
+                                    return_value=self.now)
+        self.utcnow_ts = patcher.start()
+        self.addCleanup(patcher.stop)
+        # Members expire after report_interval * 3.
+        self.expiry = CONF.AGENT.report_interval * 3
+
+    def _advance(self, seconds):
+        self.now += seconds
+        self.utcnow_ts.return_value = self.now
+
+    def _heartbeat(self, member_id, age=0):
+        payload = {'id': member_id, 'host': 'host-' + member_id,
+                   'timestamp': self.now - age}
+        self.member_manager.info(mock.Mock(), 'publisher_id', 'event_type',
+                                 payload, 'metadata')
+
+    def _member_ids(self):
+        return [member['id'] for member in self.member_manager.members]
+
+    def test_concurrent_heartbeats_add_member_once(self):
+        # Two threads handle the same heartbeat at once, for example the
+        # agent's two listeners. Without the lock, both pass the membership
+        # check before either adds the member.
+        both_adding = threading.Barrier(2, timeout=1)
+        add_node = self.ring.add_node
+
+        def slow_add_node(node):
+            try:
+                both_adding.wait()
+            except threading.BrokenBarrierError:
+                pass
+            add_node(node)
+
+        with mock.patch.object(self.ring, 'add_node', autospec=True,
+                               side_effect=slow_add_node) as add_mock:
+            threads = [threading.Thread(target=self._heartbeat,
+                                        args=('live',)) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        add_mock.assert_called_once_with('live')
+        self.assertEqual(['live'], self._member_ids())
+
+    def test_late_heartbeat_keeps_live_member(self):
+        # A listener reading a backlog delivers an older heartbeat of a
+        # member after a newer one.
+        self._heartbeat('live')
+        self._heartbeat('live', age=self.expiry + 10)
+        self.assertEqual(self.now,
+                         self.member_manager.members[0]['timestamp'])
+        self.assertIn('live', self.ring.nodes)
+
+    def test_expired_members_all_removed(self):
+        for member_id in ('a', 'b', 'c'):
+            self._heartbeat(member_id)
+        self._advance(self.expiry + 10)
+        self._heartbeat('live')
+        self.assertEqual(['live'], self._member_ids())
+        self.assertEqual({'live'}, set(self.ring.nodes))
+
+    def test_member_missing_from_ring_still_removed(self):
+        self._heartbeat('gone')
+        self.ring.remove_node('gone')
+        self._advance(self.expiry + 10)
+        with mock.patch.object(ironic_neutron_agent.LOG, 'exception',
+                               autospec=True) as log_exception:
+            self._heartbeat('live')
+            self._heartbeat('live')
+        log_exception.assert_called_once()
+        self.assertEqual(['live'], self._member_ids())
