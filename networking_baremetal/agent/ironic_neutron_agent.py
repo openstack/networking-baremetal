@@ -95,6 +95,28 @@ def _set_up_listener(transport, agent_id):
         transport, targets, endpoints, pool=agent_id)
 
 
+class LockedHashRing(hashring.HashRing):
+    """Hash ring that is safe to read while another thread changes it."""
+
+    def __init__(self, nodes):
+        # Reentrant, to be defensive.
+        self._lock = threading.RLock()
+        super().__init__(nodes)
+
+    # add_node() and ring[key] go through add_nodes() and get_nodes().
+    def add_nodes(self, nodes, weight=1):
+        with self._lock:
+            super().add_nodes(nodes, weight)
+
+    def remove_node(self, node):
+        with self._lock:
+            super().remove_node(node)
+
+    def get_nodes(self, data, ignore_nodes=None, replicas=1):
+        with self._lock:
+            return super().get_nodes(data, ignore_nodes, replicas)
+
+
 class HashRingMemberManagerNotificationEndpoint(object):
     """Class variables members and hashring is shared by all instances"""
 
@@ -102,7 +124,7 @@ class HashRingMemberManagerNotificationEndpoint(object):
         publisher_id='^ironic-neutron-agent.*')
 
     members = []
-    hashring = hashring.HashRing([])
+    hashring = LockedHashRing([])
     # The agent's pool listener gets every heartbeat, and its listener on
     # the shared queue can get the same one. Each dispatches notifications
     # on several threads.
@@ -134,6 +156,10 @@ class HashRingMemberManagerNotificationEndpoint(object):
                 except Exception:
                     LOG.exception('Failed to add member %s to hash ring!',
                                   payload['id'])
+            else:
+                LOG.debug('Ignoring expired heartbeat from member %s on host '
+                          '%s (timestamp %s, cutoff %s).', payload['id'],
+                          payload['host'], payload['timestamp'], oldest)
 
             # Remove members that have not checked in for a while
             for member in list(self.members):
@@ -143,9 +169,9 @@ class HashRingMemberManagerNotificationEndpoint(object):
                     self.members.remove(member)
                     try:
                         self.hashring.remove_node(member['id'])
-                    except Exception:
-                        LOG.exception('Failed to remove member %s from hash '
-                                      'ring!', member['id'])
+                    except hashring.UnknownNode:
+                        LOG.warning('Member %s not found in hashring.',
+                                    member['id'])
 
         return oslo_messaging.NotificationResult.HANDLED
 

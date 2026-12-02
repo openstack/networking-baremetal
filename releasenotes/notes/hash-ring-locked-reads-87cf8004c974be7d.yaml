@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    Fixed hash ring lookups in the ironic-neutron-agent that could fail
+    while a member was being removed. The hash ring is now locked while it
+    changes and while it is read.
