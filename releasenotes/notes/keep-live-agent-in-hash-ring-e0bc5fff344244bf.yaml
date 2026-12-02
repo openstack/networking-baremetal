@@ -1,0 +1,12 @@
+---
+fixes:
+  - |
+    Fixed the ironic-neutron-agent dropping itself from its own hash ring,
+    after which it reported state for no node, so that every Baremetal Node
+    agent went down while the process kept running. Heartbeats handled at
+    the same time on several threads could add a member twice, and a late
+    heartbeat could replace a member's newer timestamp. A member missing from
+    the hash ring was also never removed from the member list, and logged an
+    error on every heartbeat. Members are now updated under a lock, keep
+    their newest timestamp, and are removed from the member list even when
+    they are missing from the hash ring.
