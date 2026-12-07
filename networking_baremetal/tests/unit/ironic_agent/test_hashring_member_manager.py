@@ -86,7 +86,8 @@ class TestHashRingMemberManagerNotificationEndpoint(base.BaseTestCase):
         self.assertEqual([payload], self.member_manager.members)
         self.assertEqual(2, mock_log.call_count)
 
-    def test_old_heartbeat_adds_no_member(self):
+    @mock.patch.object(ironic_neutron_agent.LOG, 'debug', autospec=True)
+    def test_old_heartbeat_adds_no_member(self, mock_log):
         # For example an old agent's heartbeat replayed from a backlog.
         self.member_manager.hashring = mock.Mock()
         ctxt, publisher_id, event_type, payload, metadata = fake_notification()
@@ -95,6 +96,7 @@ class TestHashRingMemberManagerNotificationEndpoint(base.BaseTestCase):
                                  metadata)
         self.member_manager.hashring.add_node.assert_not_called()
         self.assertEqual([], self.member_manager.members)
+        mock_log.assert_called_once()
 
 
 class TestHashRingMemberManagerHeartbeats(base.BaseTestCase):
@@ -103,7 +105,7 @@ class TestHashRingMemberManagerHeartbeats(base.BaseTestCase):
         self.member_manager = (
             ironic_neutron_agent.HashRingMemberManagerNotificationEndpoint())
         self.member_manager.members = []
-        self.ring = hashring.HashRing([])
+        self.ring = ironic_neutron_agent.LockedHashRing([])
         self.member_manager.hashring = self.ring
         self.now = timeutils.utcnow_ts()
         patcher = mock.patch.object(timeutils, 'utcnow_ts', autospec=True,
@@ -172,9 +174,51 @@ class TestHashRingMemberManagerHeartbeats(base.BaseTestCase):
         self._heartbeat('gone')
         self.ring.remove_node('gone')
         self._advance(self.expiry + 10)
-        with mock.patch.object(ironic_neutron_agent.LOG, 'exception',
-                               autospec=True) as log_exception:
+        with mock.patch.object(ironic_neutron_agent.LOG, 'warning',
+                               autospec=True) as log_warning:
             self._heartbeat('live')
             self._heartbeat('live')
-        log_exception.assert_called_once()
+        log_warning.assert_called_once()
         self.assertEqual(['live'], self._member_ids())
+
+
+class TestLockedHashRing(base.BaseTestCase):
+    def setUp(self):
+        super().setUp()
+        self.ring = ironic_neutron_agent.LockedHashRing(['a', 'b', 'c'])
+
+    def _assert_waits_for_lock(self, call):
+        done = threading.Event()
+
+        def run():
+            call()
+            done.set()
+
+        thread = threading.Thread(target=run, daemon=True)
+        with self.ring._lock:
+            thread.start()
+            self.assertFalse(done.wait(0.1))
+        self.assertTrue(done.wait(5))
+        thread.join()
+
+    def test_lookup_waits_for_lock(self):
+        self._assert_waits_for_lock(lambda: self.ring[b'key'])
+
+    def test_add_waits_for_lock(self):
+        self._assert_waits_for_lock(lambda: self.ring.add_node('d'))
+        self.assertIn('d', self.ring.nodes)
+
+    def test_remove_waits_for_lock(self):
+        self._assert_waits_for_lock(lambda: self.ring.remove_node('a'))
+        self.assertNotIn('a', self.ring.nodes)
+
+    def test_same_answers_as_hash_ring(self):
+        ring = hashring.HashRing(['a', 'b', 'c'])
+        for key in (b'node-1', b'node-2', b'network-1'):
+            self.assertEqual(ring[key], self.ring[key])
+
+    def test_member_manager_uses_locked_ring(self):
+        member_manager = (
+            ironic_neutron_agent.HashRingMemberManagerNotificationEndpoint())
+        self.assertIsInstance(member_manager.hashring,
+                              ironic_neutron_agent.LockedHashRing)
